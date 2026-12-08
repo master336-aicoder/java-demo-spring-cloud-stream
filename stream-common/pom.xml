@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>com.example</groupId>
+        <artifactId>java-demo-spring-cloud-stream</artifactId>
+        <version>1.0.0</version>
+    </parent>
+
+    <artifactId>stream-common</artifactId>
+    <name>stream-common</name>
+    <description>消息契约模块：DTO 与通道名常量（生产者与消费者共享）</description>
+
+    <dependencies>
+        <!--
+          ★ 只依赖 Jackson，不依赖 spring-cloud-stream 本身。
+          DTO 是"服务间消息契约"，不该把绑定框架泄漏给使用方。
+        -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

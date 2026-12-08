@@ -1,0 +1,145 @@
+server:
+  # 生产者端口（19101）
+  port: 19101
+
+spring:
+  application:
+    name: stream-producer
+
+  rabbitmq:
+    # ★ RabbitMQ 连接配置 —— 属于 spring-boot-starter-amqp，
+    #   spring-cloud-stream-binder-rabbit 会复用同一个 ConnectionFactory
+    host: ${RABBITMQ_HOST:127.0.0.1}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USER:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    virtual-host: ${RABBITMQ_VHOST:/}
+
+  cloud:
+    # ---------------- Spring Cloud Function ----------------
+    function:
+      # ★★★ 关键配置：显式声明要绑定的函数。
+      #
+      #   当应用里有【多个】函数 Bean 时，如果不声明 definition，
+      #   Spring Cloud Function 无法确定"默认函数"，
+      #   结果是【一个绑定都不创建】——
+      #   而且只打一条 WARN，不抛异常，症状是"消息静默发不出去"。
+      #
+      #   启动日志里的这条警告就是信号：
+      #     Multiple functional beans were found [...],
+      #     thus can't determine default function definition.
+      #
+      # ★★ 分隔符是【分号 ;】不是逗号！
+      #   Spring Cloud Function 4.x 起 definition 用分号分隔多个函数名
+      #   （逗号与 SpEL 表达式冲突）。
+      #   用逗号时，Stream 会把整串当成【一个】绑定名，
+      #   最终生成形如 orderauditorder-out-0 的错误 exchange。
+      definition: order;audit;partition;group;bridge
+
+    stream:
+      # ---------------- 函数式绑定：函数 → binding 的映射 ----------------
+      # ★★★ 这是 Spring Cloud Stream 4.x 函数式绑定最反直觉、也最容易踩坑的地方。
+      #
+      #   源码依据（spring-cloud-stream 4.1.6
+      #   StreamFunctionProperties#filterBindings）：
+      #
+      #     private List<String> filterBindings(String functionName, String suffix) {
+      #         List<String> list = bindings.keySet().stream()
+      #             .filter(bKey -> bKey.contains(functionName + suffix))  // ← key 必须含 "函数名-out-"
+      #             .sorted()
+      #             .map(bKey -> bindings.get(bKey))                     // ← value 就是 binding 名
+      #             .collect(Collectors.toList());
+      #         return list;
+      #     }
+      #
+      #   即：
+      #     · 【键】必须包含 "函数名-out-"（生产者）或 "函数名-in-"（消费者）
+      #     · 【值】是 binding 名（不是 destination！）
+      #
+      #   ★ 我最初在这里写 destination，结果 destination 永远取默认值，
+      #     生产者与消费者派生出的 exchange 名不同，消息永远送不到。
+      function:
+        bindings:
+          order-out-0: orderOut
+          audit-out-0: auditOut
+          partition-out-0: partitionOut
+          group-out-0: groupOut
+          bridge-out-0: bridgeOut
+
+      # ---------------- 通用 binding 配置 ----------------
+      # ★ destination / content-type / group 在这里配，键 = 上面的 binding 名。
+      # ★★ 生产者与消费者必须使用【相同的 destination】，
+      #    Rabbit binder 才会为两侧派生到同一个 exchange，消息才能送达。
+      bindings:
+        orderOut:
+          destination: demo.order
+          # 内容类型协商：application/json → 用 Jackson 序列化/反序列化
+          content-type: application/json
+        auditOut:
+          destination: demo.audit
+          content-type: application/json
+        partitionOut:
+          destination: demo.partition
+          content-type: application/json
+          # ★ 分区数：消息按分区键哈希落到不同分区
+          #   消费者侧的 partition-count 必须与之一致
+          producer:
+            partition-count: 3
+        groupOut:
+          destination: demo.group
+          content-type: application/json
+        bridgeOut:
+          destination: demo.bridge
+          content-type: application/json
+        errorOut:
+          destination: demo.error
+          content-type: application/json
+        # 动态 binding：当 StreamBridge 发送到一个未预定义的 binding 名时，
+        # Stream 会按此规则自动创建它
+        dynamic:
+          destination: demo.dynamic
+
+      # ---------------- Rabbit Binder 专属配置 ----------------
+      # ★★ 路径：spring.cloud.stream.rabbit.bindings.<binding名>.*（没有 .binder 层）
+      # ★ producer 的 routingKey 指向预先声明好的 binding key
+      rabbit:
+        bindings:
+          orderOut:
+            producer:
+              routingKey: demo.order.key
+          auditOut:
+            producer:
+              routingKey: demo.audit.key
+          partitionOut:
+            producer:
+              routingKey: demo.partition.key
+              # ★ 分区键表达式：按消息头 partitionKey 计算分区
+              #   同一分区键的消息总是落到同一分区，保证顺序
+              partitionKeyExpression: headers['partitionKey']
+          groupOut:
+            producer:
+              routingKey: demo.group.key
+          errorOut:
+            producer:
+              routingKey: demo.error.key
+
+# ---------------- 管理端点 ----------------
+management:
+  endpoints:
+    web:
+      exposure:
+        # ★ 必须显式暴露 bindings / channels 端点，否则 404
+        include: health,info,env,beans,metrics,bindings,channels
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  level:
+    root: INFO
+    com.example.stream: DEBUG
+    # 打开 Stream 自身的日志，可以看到绑定建立过程
+    org.springframework.cloud.stream: DEBUG
+    org.springframework.amqp.rabbit.connection: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%thread] %logger{36} - %msg%n"

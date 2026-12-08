@@ -1,0 +1,108 @@
+=== 启动生产者（19101）与消费者（19102）===
+两个服务均已就绪（耗时约 12 秒）
+
+############ 1. 绑定建立（binder 创建）############
+--- 生产者 ---
+17:27:07.485 INFO  [main] o.s.c.s.binder.DefaultBinderFactory - Creating binder: rabbit
+17:27:08.606 INFO  [main] o.s.c.s.binder.DefaultBinderFactory - Caching the binder: rabbit
+--- 消费者 ---
+17:27:07.812 INFO  [main] o.s.c.s.binder.DefaultBinderFactory - Creating binder: rabbit
+17:27:09.817 INFO  [main] o.s.c.s.binder.DefaultBinderFactory - Caching the binder: rabbit
+--- 是否有多函数定义警告（应为 0）---
+生产者: 0  消费者: 0
+
+############ 2. RabbitMQ 拓扑（生产者与消费者共用同一 exchange）############
+--- exchanges ---
+  bridge-in-0                type=topic    durable=True
+  demo.audit                 type=topic    durable=True
+  demo.bridge                type=topic    durable=True
+  demo.error                 type=topic    durable=True
+  demo.group                 type=topic    durable=True
+  demo.order                 type=topic    durable=True
+  demo.partition             type=topic    durable=True
+--- queues ---
+  bridge-in-0.anonymous.CM3zDTZGS0-TIdGFQYeUnA messages=0     consumers=1
+  demo.audit.audit-group                 messages=0     consumers=0
+  demo.error.error-group                 messages=0     consumers=1
+  demo.group.competition-group           messages=0     consumers=0
+  demo.order.order-group                 messages=0     consumers=0
+  demo.partition.partition-group-0       messages=0     consumers=1
+--- bindings（队列 → exchange 的 routing key）---
+                             -> bridge-in-0.anonymous.CM3zDTZGS0-TIdGF rk=bridge-in-0.anonymous.CM3zDTZGS0-TIdGFQYeUnA
+                             -> demo.audit.audit-group                 rk=demo.audit.audit-group
+                             -> demo.error.error-group                 rk=demo.error.error-group
+                             -> demo.group.competition-group           rk=demo.group.competition-group
+                             -> demo.order.order-group                 rk=demo.order.order-group
+                             -> demo.partition.partition-group-0       rk=demo.partition.partition-group-0
+  bridge-in-0                -> bridge-in-0.anonymous.CM3zDTZGS0-TIdGF rk=#
+  demo.audit                 -> demo.audit.audit-group                 rk=demo.audit.key
+  demo.error                 -> demo.error.error-group                 rk=demo.error.key
+  demo.group                 -> demo.group.competition-group           rk=demo.group.key
+  demo.order                 -> demo.order.order-group                 rk=demo.order.key
+  demo.partition             -> demo.partition.partition-group-0       rk=demo.partition.key-0
+
+############ 3. /actuator/bindings（绑定的实际解析结果）############
+  bindingName=orderIn      group=order-group        input=True
+  bindingName=auditIn      group=audit-group        input=True
+  bindingName=partitionIn  group=partition-group    input=True
+  bindingName=groupIn      group=competition-group  input=True
+  bindingName=groupIn      group=competition-group  input=True
+  bindingName=errorIn      group=error-group        input=True
+
+############ 4. 基本调用：发送 3 条订单消息 ############
+{"requested":3,"sent":3}
+--- 消费者统计（关键：跨进程消息送达）---
+{"order":10,"group-A":10,"audit":10}
+
+############ 5. 消息头传递（自定义头 + contentType）############
+{"sent":true,"headers":{"traceId":"trace-abc-123","id":"aada4106-6072-4ab5-9575-d2f48270fd50","bizKey":"user-hdr","customFlag":"my-flag","timestamp":"1796722039262"}}
+--- 消费者侧看到的消息头 ---
+  orderId                  = AUDIT-29
+  userId                   = audit-user
+  product                  = 审计事件
+  quantity                 = 1
+  amount                   = 0.0
+  eventType                = AUDIT
+  createTime               = 2026-12-08T17:27:22.232749353
+
+############ 6. 消费者组竞争消费（groupA / groupB 同一队列）############
+{"sent":8}
+--- 各消费者收到的条数（A+B 之和 = 发送数，且不重复）---
+  group-A = 17
+  group-B = 0
+  合计     = 17
+--- 队列深度（竞争消费后应被清空）---
+  demo.audit.audit-group                 messages=0 consumers=1
+  demo.error.error-group                 messages=0 consumers=1
+  demo.group.competition-group           messages=0 consumers=2
+  demo.order.order-group                 messages=0 consumers=1
+  demo.partition.partition-group-0       messages=0 consumers=1
+
+############ 7. 分区消费 ############
+{"sent":6,"partitionKeyHeader":"partitionKey"}
+
+############ 8. 错误处理：重试 + 降级 ############
+{"sent":true,"orderId":"ORD-FAIL-1","headers":{"traceId":"trace-fail","id":"6e5e8b9d-c97f-c20f-9787-1b36e3b9b599","bizKey":"user-fail","timestamp":"1796722050405"}}
+--- 消费者日志（重试 3 次 → 最终降级）---
+17:27:30.421 WARN  [demo.error.error-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-错误] 检测到失败订单 orderId=ORD-FAIL-1，开始函数内重试（最多 3 次）
+17:27:30.422 ERROR [demo.error.error-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-错误] 第 1 次尝试处理 orderId=ORD-FAIL-1 —— 主动抛出异常
+17:27:31.422 ERROR [demo.error.error-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-错误] 第 2 次尝试处理 orderId=ORD-FAIL-1 —— 主动抛出异常
+17:27:32.423 ERROR [demo.error.error-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-错误] 第 3 次尝试处理 orderId=ORD-FAIL-1 —— 主动抛出异常
+17:27:32.424 ERROR [demo.error.error-group-1] c.e.s.c.function.ConsumerFunctions - [降级] 重试 3 次后仍然失败，已降级。orderId=ORD-FAIL-1
+
+############ 9. StreamBridge 动态发送 ############
+{"sent":true,"targetBinding":"errorOut","headers":{"traceId":"trace-bridge","id":"49ce3790-7745-0667-792b-3c7ff5a87d3a","bizKey":"user-bridge","timestamp":"1796722058445"}}
+
+############ 10. 消费者日志汇总 ############
+17:27:10.355 INFO  [demo.order.order-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-订单] 收到订单 orderId=ORD-1, userId=user-2, product=商品-1, amount=199.0
+17:27:10.356 INFO  [demo.group.competition-group-1] c.e.s.c.function.ConsumerFunctions - [消费者组-A] 抢到 orderId=G-ORD-1
+17:27:10.353 INFO  [demo.audit.audit-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-审计] orderId=AUDIT-2, traceId=trace-audit-AUDIT-2, bizKey=audit-user, contentType=application/json, 全部头={traceId=trace-audit-AUDIT-2, amqp_receivedDeliveryMode=PERSISTENT, amqp_receivedExchange=demo.audit, amqp_deliveryTag=1, deliveryAttempt=1, amqp_consumerQueue=demo.audit.audit-group, amqp_redelivered=false, customFlag=audit, amqp_receivedRoutingKey=demo.audit.key, amqp_timestamp=Tue Dec 08 17:27:10 CST 2026, bizKey=audit-user, amqp_messageId=696aa43e-b157-f0bb-7c95-4388f643700c, id=f15280c4-5229-4769-def9-a3e0db14093b, amqp_consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, sourceData=(Body:'[B@531171dd(byte[158])' MessageProperties [headers={traceId=trace-audit-AUDIT-2, bizKey=audit-user, customFlag=audit}, timestamp=Tue Dec 08 17:27:10 CST 2026, messageId=696aa43e-b157-f0bb-7c95-4388f643700c, contentType=application/json, contentLength=0, receivedDeliveryMode=PERSISTENT, priority=0, redelivered=false, receivedExchange=demo.audit, receivedRoutingKey=demo.audit.key, deliveryTag=1, consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, consumerQueue=demo.audit.audit-group]), contentType=application/json, timestamp=1796722030352}
+17:27:11.189 INFO  [demo.audit.audit-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-审计] orderId=AUDIT-4, traceId=trace-audit-AUDIT-4, bizKey=audit-user, contentType=application/json, 全部头={traceId=trace-audit-AUDIT-4, amqp_receivedDeliveryMode=PERSISTENT, amqp_receivedExchange=demo.audit, amqp_deliveryTag=2, deliveryAttempt=1, amqp_consumerQueue=demo.audit.audit-group, amqp_redelivered=false, customFlag=audit, amqp_receivedRoutingKey=demo.audit.key, amqp_timestamp=Tue Dec 08 17:27:11 CST 2026, bizKey=audit-user, amqp_messageId=38b181e9-d318-23af-05ef-a58791fa464d, id=3ad4551e-c2d5-97d2-bae8-65d1017f504d, amqp_consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, sourceData=(Body:'[B@3620e3d(byte[159])' MessageProperties [headers={traceId=trace-audit-AUDIT-4, bizKey=audit-user, customFlag=audit}, timestamp=Tue Dec 08 17:27:11 CST 2026, messageId=38b181e9-d318-23af-05ef-a58791fa464d, contentType=application/json, contentLength=0, receivedDeliveryMode=PERSISTENT, priority=0, redelivered=false, receivedExchange=demo.audit, receivedRoutingKey=demo.audit.key, deliveryTag=2, consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, consumerQueue=demo.audit.audit-group]), contentType=application/json, timestamp=1796722031189}
+17:27:11.183 INFO  [demo.order.order-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-订单] 收到订单 orderId=ORD-3, userId=user-1, product=商品-3, amount=398.0
+17:27:11.215 INFO  [demo.group.competition-group-1] c.e.s.c.function.ConsumerFunctions - [消费者组-A] 抢到 orderId=G-ORD-2
+17:27:12.180 INFO  [demo.order.order-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-订单] 收到订单 orderId=ORD-5, userId=user-3, product=商品-5, amount=99.5
+17:27:12.186 INFO  [demo.audit.audit-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-审计] orderId=AUDIT-6, traceId=trace-audit-AUDIT-6, bizKey=audit-user, contentType=application/json, 全部头={traceId=trace-audit-AUDIT-6, amqp_receivedDeliveryMode=PERSISTENT, amqp_receivedExchange=demo.audit, amqp_deliveryTag=3, deliveryAttempt=1, amqp_consumerQueue=demo.audit.audit-group, amqp_redelivered=false, customFlag=audit, amqp_receivedRoutingKey=demo.audit.key, amqp_timestamp=Tue Dec 08 17:27:12 CST 2026, bizKey=audit-user, amqp_messageId=ebde4830-9f22-4bb3-e9dc-7a0624193536, id=edd5989a-a04c-36ad-5559-cdc648093e1e, amqp_consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, sourceData=(Body:'[B@42c1fb1c(byte[159])' MessageProperties [headers={traceId=trace-audit-AUDIT-6, bizKey=audit-user, customFlag=audit}, timestamp=Tue Dec 08 17:27:12 CST 2026, messageId=ebde4830-9f22-4bb3-e9dc-7a0624193536, contentType=application/json, contentLength=0, receivedDeliveryMode=PERSISTENT, priority=0, redelivered=false, receivedExchange=demo.audit, receivedRoutingKey=demo.audit.key, deliveryTag=3, consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, consumerQueue=demo.audit.audit-group]), contentType=application/json, timestamp=1796722032186}
+17:27:12.205 INFO  [demo.group.competition-group-1] c.e.s.c.function.ConsumerFunctions - [消费者组-A] 抢到 orderId=G-ORD-3
+17:27:13.194 INFO  [demo.order.order-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-订单] 收到订单 orderId=ORD-7, userId=user-2, product=商品-7, amount=298.5
+17:27:13.202 INFO  [demo.audit.audit-group-1] c.e.s.c.function.ConsumerFunctions - [消费者-审计] orderId=AUDIT-8, traceId=trace-audit-AUDIT-8, bizKey=audit-user, contentType=application/json, 全部头={traceId=trace-audit-AUDIT-8, amqp_receivedDeliveryMode=PERSISTENT, amqp_receivedExchange=demo.audit, amqp_deliveryTag=4, deliveryAttempt=1, amqp_consumerQueue=demo.audit.audit-group, amqp_redelivered=false, customFlag=audit, amqp_receivedRoutingKey=demo.audit.key, amqp_timestamp=Tue Dec 08 17:27:13 CST 2026, bizKey=audit-user, amqp_messageId=39fbe6b4-6c0e-e45c-a1b9-47f6c6f4e9e2, id=8aca3228-c2b9-56f3-cbe9-b1860badeb9a, amqp_consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, sourceData=(Body:'[B@7c84eaf4(byte[159])' MessageProperties [headers={traceId=trace-audit-AUDIT-8, bizKey=audit-user, customFlag=audit}, timestamp=Tue Dec 08 17:27:13 CST 2026, messageId=39fbe6b4-6c0e-e45c-a1b9-47f6c6f4e9e2, contentType=application/json, contentLength=0, receivedDeliveryMode=PERSISTENT, priority=0, redelivered=false, receivedExchange=demo.audit, receivedRoutingKey=demo.audit.key, deliveryTag=4, consumerTag=amq.ctag-lGlzWoIyDbaLKbH21VWMYw, consumerQueue=demo.audit.audit-group]), contentType=application/json, timestamp=1796722033201}
+17:27:13.216 INFO  [demo.group.competition-group-1] c.e.s.c.function.ConsumerFunctions - [消费者组-A] 抢到 orderId=G-ORD-4
